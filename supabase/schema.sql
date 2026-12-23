@@ -161,3 +161,38 @@ create table public.notifications (
   created_at timestamptz not null default now()
 );
 alter table public.notifications enable row level security;
+create function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.users (id, full_name, email, birth_date, study)
+  values (
+    new.id,
+    coalesce(new.raw_user_meta_data ->> 'full_name', ''),
+    new.email,
+    nullif(new.raw_user_meta_data ->> 'birth_date', '')::date,
+    new.raw_user_meta_data ->> 'study'
+  );
+  return new;
+end;
+$$;
+
+create trigger on_auth_user_created
+after insert on auth.users
+for each row execute function public.handle_new_user();
+
+create function public.sync_is_member() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'DELETE' then
+    update public.users set is_member = false where id = old.user_id;
+    return old;
+  end if;
+  update public.users set is_member = (new.verified_at is not null)
+  where id = new.user_id;
+  return new;
+end;
+$$;
+
+create trigger sync_member
+after insert or update or delete on public.membership_numbers
+for each row execute function public.sync_is_member();

@@ -1,0 +1,163 @@
+-- 1B: coin rules
+create table public.coin_rules (
+  id bigint generated always as identity primary key,
+  action text not null unique,
+  points integer not null check (points >= 0)
+);
+alter table public.coin_rules enable row level security;
+
+insert into public.coin_rules (action, points) values
+('roundtable', 10), ('workshop', 20), ('bootcamp_session', 25),
+('conference', 30), ('active_participation', 5), ('other_sb_event', 60),
+('international_ieee_event', 80), ('new_registered_student', 15),
+('referral_becomes_member', 30), ('project_contribution', 100),
+('oc_help', 50), ('lead_project', 50), ('ambassador', 100),
+('weekly_challenge', 20), ('monthly_challenge', 50),
+('shared_resource', 15), ('project_presentation', 40), ('social_post', 10);
+
+-- 1C: users and membership numbers
+create table public.users (
+  id uuid primary key references auth.users (id) on delete cascade,
+  app_id text not null unique
+    default 'SBC-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
+  full_name text not null,
+  email text not null unique,
+  birth_date date,
+  study text,
+  is_member boolean not null default false,
+  created_at timestamptz not null default now()
+);
+alter table public.users enable row level security;
+
+create table public.membership_numbers (
+  user_id uuid primary key references public.users (id) on delete cascade,
+  membership_number text not null unique
+);
+alter table public.membership_numbers enable row level security;
+
+-- 1D: admins and membership check
+create table public.admins (
+  user_id uuid primary key references public.users (id) on delete cascade
+);
+alter table public.admins enable row level security;
+
+alter table public.membership_numbers
+  add column verified_at timestamptz,
+  add column verified_by uuid references public.admins (user_id);
+
+-- 1E: events, registrations, attendance
+create table public.events (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  description text,
+  event_date timestamptz not null,
+  place text,
+  event_type text not null check (event_type in (
+    'roundtable','workshop','bootcamp_session','conference',
+    'other_sb_event','international_ieee_event',
+    'teamwork','team_building'))
+);
+alter table public.events enable row level security;
+
+create table public.registrations (
+  user_id uuid references public.users (id) on delete cascade,
+  event_id uuid references public.events (id) on delete cascade,
+  registered_at timestamptz not null default now(),
+  primary key (user_id, event_id)
+);
+alter table public.registrations enable row level security;
+
+create table public.attendance (
+  user_id uuid,
+  event_id uuid,
+  attended_at timestamptz not null default now(),
+  primary key (user_id, event_id),
+  foreign key (user_id, event_id)
+    references public.registrations (user_id, event_id) on delete cascade
+);
+alter table public.attendance enable row level security;
+
+-- 1F: coin ledger (history)
+insert into public.coin_rules (action, points) values ('team_building', 20);
+
+create table public.coin_ledger (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.users (id),
+  amount integer not null,
+  rule_id bigint references public.coin_rules (id),
+  event_id uuid references public.events (id),
+  note text,
+  created_by uuid references public.admins (user_id),
+  period date not null
+    default date_trunc('month', now() at time zone 'Africa/Tunis')::date,
+  created_at timestamptz not null default now()
+);
+alter table public.coin_ledger enable row level security;
+
+create function public.block_ledger_changes() returns trigger
+language plpgsql as $$
+begin
+  raise exception 'Ledger is history: add a new row instead';
+end;
+$$;
+
+create trigger lock_ledger
+before update or delete or truncate on public.coin_ledger
+for each statement execute function public.block_ledger_changes();
+
+-- 1G: remove teamwork, submissions, badges
+alter table public.events drop constraint events_event_type_check;
+alter table public.events add constraint events_event_type_check
+check (event_type in (
+  'roundtable','workshop','bootcamp_session','conference',
+  'other_sb_event','international_ieee_event','team_building'));
+
+create table public.submissions (
+  user_id uuid,
+  event_id uuid,
+  file_no integer check (file_no in (1, 2)),
+  file_path text not null,
+  status text not null default 'pending'
+    check (status in ('pending', 'approved', 'rejected')),
+  reviewed_by uuid references public.admins (user_id),
+  submitted_at timestamptz not null default now(),
+  primary key (user_id, event_id, file_no),
+  foreign key (user_id, event_id)
+    references public.registrations (user_id, event_id) on delete cascade
+);
+alter table public.submissions enable row level security;
+
+create table public.badges (
+  id bigint generated always as identity primary key,
+  name text not null unique,
+  description text
+);
+alter table public.badges enable row level security;
+
+create table public.user_badges (
+  user_id uuid references public.users (id) on delete cascade,
+  badge_id bigint references public.badges (id) on delete cascade,
+  earned_at timestamptz not null default now(),
+  primary key (user_id, badge_id)
+);
+alter table public.user_badges enable row level security;
+
+-- 1H: referrals and notifications
+create table public.referrals (
+  referred_id uuid primary key references public.users (id) on delete cascade,
+  referrer_name text not null,
+  referrer_id uuid references public.users (id) on delete set null,
+  confirmed_by uuid references public.admins (user_id),
+  created_at timestamptz not null default now(),
+  check (referrer_id <> referred_id)
+);
+alter table public.referrals enable row level security;
+
+create table public.notifications (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.users (id) on delete cascade,
+  message text not null,
+  is_read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+alter table public.notifications enable row level security;
